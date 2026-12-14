@@ -10,7 +10,7 @@
 | --- | --- |
 | **包名**（实现） | `dsh-side-branch` |
 | **界面显示名** | **临时会话**（英文界面 `Side Ask`） |
-| **已验证的 DSH 版本** | `0.1.5-rc.2`、`0.1.7-rc.2`、`0.2.0-rc.2` 与 `0.2.1-rc.3`（见下文「归档与解锁」） |
+| **已验证的 DSH 版本** | `0.1.5-rc.2`、`0.1.7-rc.2`、`0.2.0-rc.2`、`0.2.1-rc.3` 与 `0.3.0-rc.2`（见下文「归档与解锁」） |
 | **前置要求** | Node.js ≥ 20，且 `PATH` 上有 `pnpm` |
 | **运行时依赖** | 无——零第三方依赖，无构建步骤 |
 | **许可证** | MIT |
@@ -110,7 +110,7 @@ dsh plugin --profile web add C:\path\to\dsh-side-branch
 
 ## 🚀 使用
 
-在主会话正文里选中文字，选区上方出现询问入口。它**只会**在这里出现——右栏（文件预览、设置、其它插件的面板）与右栏里的子代理嵌入会话里划字不会弹，因为那些不是主会话的内容。点它打开右栏面板，输入问题并发送——选中的原文会作为引用一起交给分支。
+在主会话正文里选中文字。DSH 0.3.0+ 的官方划选胶囊里，官方「引用文本」与本插件的「引用并提问」并排显示；旧版宿主是选区上方的浮动入口。两种情况下入口都**只会**在主会话正文里出现——右栏（文件预览、设置、其它插件的面板）与右栏里的子代理嵌入会话里划字不会弹（官方胶囊里的按钮在嵌入会话里会自行隐藏），因为那些不是主会话的内容。点它打开右栏面板，输入问题并发送——选中的原文会作为引用一起交给分支，并投递到该会话对应的面板。
 
 主会话输入框右侧另有一个入口按钮，点它可以直接打开面板（可在设置里关掉）。
 
@@ -119,6 +119,7 @@ dsh plugin --profile web add C:\path\to\dsh-side-branch
 | 位置 | 作用 |
 | --- | --- |
 | 输入框 | 提问；同一段内可以继续追问，历史由这段分支自己持有 |
+| 「停止」（一轮进行中） | 只停当前这一轮；分支、会话与历史都保留，可以接着问 |
 | 底部左侧「清空」 | 结束当前这一段，下次提问另起一段 |
 | 底部左侧齿轮 | 打开设置：主会话快速入口按钮的开关 |
 | 模型选择行 | 为这一段单独指定模型与推理等级，默认跟随主会话 |
@@ -138,6 +139,14 @@ dsh plugin --profile web add C:\path\to\dsh-side-branch
 **面板状态会记住。** 按「会话 + 面板格」保留，刷新页面不丢。侧会话闲置一段时间后释放活动实例但保留记录，下次提问自动唤醒。
 
 **设置存在浏览器本地。** 官方设置页里看不到本插件的命名空间，这是有意的取舍：改为走官方设置服务需要平台内置包 `schemastery`，插件工作区解析不到它，所以设置改由客户端 `localStorage` 持久化，宿主只做校验。
+
+**自动滚动跟随底部，除非用户滚开。** 面板默认把最新内容保持在视野内。用户用滚轮、触摸、滚动条或键盘使视图离开底部超过 8px 就暂停跟随；滚轮上滚后由 `wheelHold` 保持暂停（即使视图短暂回到阈值内），直到滚回底部并向下滚轮、点击「回到底部」按钮，或发送新问题才恢复。展开继承内容区不再强制跳到底部。
+
+**重连与终态错误。** SSE 连接层的瞬时 error 不会立刻让这一轮失败：面板保留现有内容，按 1s / 2s / 4s / 8s / 8s 最多重连 5 次，每次用 `snapshot` 对齐；重连耗尽才显示连接断开。`snapshot` 的 `status: 'error'` 且带 `error` 字段时用该原因收尾；否则客户端等待 `error` 帧。job 不存在时，流端改回 SSE `error` 帧，code 为 `side-branch/job-gone`，面板显示「任务已失效」文案。
+
+**「停止」与「清空」是两回事。** 「停止」只停当前这一轮（`POST /side-branch/stop`）；侧会话与历史保留，下一个问题还能在同一段里继续。「清空」结束这一段并释放会话（`POST /side-branch/close`），下一个问题另起一段。被停止或清空取代的旧 ask 会失效，不再写回状态、也不再开流。
+
+**路由鉴权跨 DSH 版本。** DSH 0.3.0 移除了 `ctx.connection.requestRejection`；`dsh-host-webserver` 改为在路由层用 `WebRoute.auth`（默认 `'required'`）拒绝未鉴权请求。插件把 `/side-branch` 显式注册为 `auth: 'required'`，绝不写 `'anonymous'`；只有旧方法仍存在（DSH ≤ 0.2.x）时才调用 `requestRejection` 栅栏。`connection` 仍留在 `inject` 里兼容旧宿主；本插件用到的其它 API（`ctx.agents`、session、`agentPresets`、`tools.guard`、`workspaceRegistry`）已在 0.3.0 核对无变化。
 
 **归档与解锁：为什么每一轮开跑前都要取消归档。** 侧会话是一条**真实的 DSH 会话**，不处理的话它会作为一行出现在左侧边栏。为了让列表干净，插件在建段那一刻就把它**归档**——归档会把会话从各个分组界面里藏起来，但不删除它。
 
@@ -178,6 +187,8 @@ dsh plugin --profile web add C:\path\to\dsh-side-branch
 
 因为重建会新建侧会话，**`conversationId` 在重建时就会变**；`POST /side-branch/start` 一律回 `handoff: true`，所以面板**不会**画「以下是新的一段」分隔线——历史确实是连续的。
 
+**校验在提交之前完成。** `/start` 在新建或 re-fork 任何东西之前，先做上下文估算、并发、新开段短窗与模型路由预检；拒绝时老段原样保留、不泄漏新段。同步占位守住 await 窗口，新建或唤醒的段立即挂闲置 TTL。re-fork 进行中老段标记为 `handoffInFlight`：TTL 到点会跳过并重挂，并发 `/start` 得到 busy，`/close` 返回 `busy` 而不是释放它。投递问题失败时，错误响应带回新的 `conversationId`（以及 `handoff` / `synced`）供客户端采纳；引导词只在 `followup` 成功后计入，失败的那一轮不占。
+
 缓存方向的取舍：新增的内容是主会话**刚刚自己请求过**的那一段，很可能还在供应商的热缓存里，重建后的请求前缀正好和它对得上（走缓存读）；而"前缀冻结 + 往后追加"的写法里，同样的内容是这条分支**第一次**以那种形态发出去（走缓存写）。
 
 ### 重放的纪律（改代码前先读）
@@ -202,23 +213,25 @@ job.segments = [ { kind: 'reasoning'|'text'|'tool', text, turn, step }, … ]
 ```
 
 - `start` 帧按 `turn`/`step` 分流：**同 step 换 `attemptId`** 才算**同一 step 内重试**（只丢那个 step 已经产出的段落，并发 `reset`）；**`turn`/`step` 变了**才是**新的一段**（发 `segment`，绝不删旧的）。
-- `chunk`（`text-delta` / `reasoning-delta`）与 `tool/call` 追加到**当前段**；`assistant/message` 的终局文本**只替换当前段**（而且非空才替换，纯工具收尾的那一步不会把中间输出顶成最终答案）。
+- `chunk`（`text-delta` / `reasoning-delta`）与 `tool/call` 追加到**当前段**；`assistant/message` 的终局文本**只替换当前段**（且只在当前 step 有非空 text 段时；否则不发 `replace` 帧，纯工具收尾的那一步不会把中间输出顶成最终答案）。
 - `job.text` / `job.reasoning` 这两个快捷引用是段落数组的**纯函数**（`syncSegmentShortcuts`）⇒ 不可能与段落数组漂移，也不存在"两处真相"。
 
 SSE 事件与载荷完整清单：
 
 | 事件 | 何时发 | 载荷 |
 | --- | --- | --- |
-| `snapshot` | 客户端（重）连上时先回放一次 | `{ status, text, reasoning, segments, conversationId, stats? }` |
+| `snapshot` | 客户端（重）连上时先回放一次 | `{ status, text, reasoning, segments, conversationId, stats?, error?, code? }`（`status` 为 `error` 时带 error/code） |
 | `segment` | 进入下一个 step（开新段） | `{ turn, step }` |
 | `delta` | 正文增量 | `{ text, turn, step }` |
 | `reasoning` | 推理增量 | `{ text, turn, step }` |
 | `reset` | 同一 step 内重试（只丢该 step 的段落） | `{ turn, step }` |
-| `replace` | 终局文本替换**当前段** | `{ text, turn, step }` |
+| `replace` | 终局文本替换**当前 text 段**（存在才发） | `{ text, turn, step }` |
 | `tool` | 白名单工具被**执行**（只推工具名，不推参数） | `{ name, count, turn, step }` |
-| `done` / `stopped` / `error` | 终态 | `{ status, text, reasoning, segments, conversationId, stats?, error? }` |
+| `done` / `stopped` / `error` | 终态 | `{ status, text, reasoning, segments, conversationId, stats?, error?, code? }` |
 
 客户端把 `segments` 一起落盘（`turn`/`step` 也留着，很小），刷新后按数组顺序渲染；**老数据没有 `segments`** 时由 `answer`/`reasoning` 合成（`normalizeSegments`）⇒ 刷新后老面板不会变空。
+
+job 不存在时，`GET /side-branch/stream` 改回 SSE `error` 帧 `{ status: 'error', code: 'side-branch/job-gone', error }`，而不是 JSON 响应体。
 
 ### 继承与注入可见（层 1 / 层 2）
 
@@ -232,10 +245,10 @@ re-fork 之后**新会话还没有 usage**（老判据 `lastContextTokens` 必�
 
 ```text
 used ≈ 父会话最后一条 assistant/message 的 input + cacheRead + cacheWrite（实测）
-     + (分支历史字符数 + 本轮问题字符数) × 安全系数
+     + (分支历史里会进请求的字符数 + 本轮问题字符数 + 本轮将拼上的引导词长度) × 安全系数
 ```
 
-超过 `contextWindow × 0.8` 就**拒绝**并回 `contextFull: { used, limit, window }`；拿不到窗口就按兜底上限。⚠️ **`used` 是估算值**（父前缀那半实测、后半按字符数估），面板上这个数字与该轮结束后的真实用量对不上是正常的。**绝不截断历史**。
+字符口径覆盖 `reasoning`、工具调用参数、非文本 `tool/result` 内容与 `system` / `developer` / `user` 消息，不只是可见正文；引导词只有本轮真的会发才计入。超过 `contextWindow × 0.8` 就**拒绝**并回 `contextFull: { used, limit, window }`；拿不到窗口就按兜底上限。估算在任何 create/re-fork 之前完成，上下文满时不会破坏当前段。⚠️ **`used` 是估算值**（父前缀那半实测、后半按字符数估），面板上这个数字与该轮结束后的真实用量对不上是正常的。**绝不截断历史**。
 
 ### 启动时的孤儿清理与实例租约
 
@@ -306,7 +319,7 @@ read  glob  grep  web_search  web_fetch  lsp
 - **缓存命中率是实测值，不是设计保证。** 平台可能在子会话第一步**原地替换 system 节点**（node 0）——官方原话是 *"A prompt change that replaces a system node in place makes the request differ from that node's first token — in full when the node is node 0"* ⇒ 一旦如此，**从第 0 个 token 起全废**；工具集不一致也会强制开一条新序列。所以不会有"必然命中"这回事，97%–98% 是实测，不是承诺。并且**命中缓存 ≠ 不占上下文窗口**：`inputTokens + cacheRead + cacheWrite` 里命中的那些 token **一样占窗口**。
 - 主会话用 `ptc` preset 时，这条分支**一个工具都用不了**（唯一可见入口 `run_code` 永远被拒）。用 PTC 模板另存出来的自定义 preset 还会让开段判定漏判，第一轮白试一次。
 - 模型被 guard 拒绝后往往会**再试一次**同一个工具，白花一轮。这与主会话是否 PTC 无关，实测两种模式下都会发生。
-- 已在 DSH `0.1.5-rc.2`（尚无归档闸）与 `0.1.7-rc.2`（已有归档闸）上验证。`0.1.6-alpha.2` 只核对了它已发布的包：它已有 `unarchiveSession`、尚未有 `ArchivedSessionGate`，特性探测的分支足以让它照常工作，但**没有在那里跑过端到端**。`0.2.0-rc.2` 上则做过完整实跑：插件加载、`/side-branch` 路由注册、面板人工验证通过。
+- 已在 DSH `0.1.5-rc.2`（尚无归档闸）与 `0.1.7-rc.2`（已有归档闸）上验证。`0.1.6-alpha.2` 只核对了它已发布的包：它已有 `unarchiveSession`、尚未有 `ArchivedSessionGate`，特性探测的分支足以让它照常工作，但**没有在那里跑过端到端**。`0.2.0-rc.2` 上则做过完整实跑：插件加载、`/side-branch` 路由注册、面板人工验证通过。`0.2.1-rc.3` 上路由能应答（200 / 405），浏览器收到的 client bundle 带受限作用域的引用入口。`0.3.0-rc.2` 上页面加载无控制台错误，路由鉴权正常（200 / 405 / 401），划选胶囊两颗按钮并排，引用 → 面板 → 流式回答 → 引用块入档/引用槽清空可用，滚动跟随暂停与恢复可用，re-fork 同时记住主会话与侧枝历史里的暗号。
 - MCP 工具的拦截结论来自代码路径核对，没有实测（`run_code` 已实测）。
 - 分支引导词对模型行为的影响没有量化。它要求模型在需要读文件才能得出结论时说明「这需要回主会话做」，是否会让模型过度保守需要人工评判。
 

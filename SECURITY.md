@@ -14,7 +14,7 @@ Please do **not** open a public issue for read-only bypasses. You will get a res
 
 - **Guard bypass**: any path that lets a side branch execute a tool outside the allow-list (writing files, running commands, spawning grandchild sessions, mutating the host), including `run_code` (PTC) and `mcp__*` tools.
 - **Answer leakage**: any path that gets a side branch's answer into the main session's model context.
-- **Host route bypass**: reaching `/side-branch/*` without passing `ctx.connection.requestRejection`, or making the host act on unvalidated input from the client (question length, model identifier, `conversationId` ownership).
+- **Host route bypass**: reaching `/side-branch/*` without authentication — on DSH ≤ 0.2.x without passing `ctx.connection.requestRejection`, on DSH ≥ 0.3.0 without passing the webserver's route-level auth (`WebRoute.auth`, which the plugin registers explicitly as `required`) — or making the host act on unvalidated input from the client (question length, model identifier, `conversationId` ownership).
 - **Client XSS / injection**: script execution while rendering an answer or quoted source text.
 
 ## Out of scope (by design)

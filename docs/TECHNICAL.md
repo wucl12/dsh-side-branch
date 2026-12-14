@@ -10,7 +10,7 @@ Typical use: ask a follow-up question, look up a term, or explore an idea *along
 | --- | --- |
 | **Package name** (implementation) | `dsh-side-branch` |
 | **UI name** (what you see) | **Side Ask** · 中文「临时会话」 |
-| **Verified DSH version** | `0.1.5-rc.2`, `0.1.7-rc.2`, `0.2.0-rc.2` and `0.2.1-rc.3` (see "Archived sessions" below) |
+| **Verified DSH version** | `0.1.5-rc.2`, `0.1.7-rc.2`, `0.2.0-rc.2`, `0.2.1-rc.3` and `0.3.0-rc.2` (see "Archived sessions" below) |
 | **Prerequisites** | Node.js ≥ 20 and `pnpm` on your `PATH` |
 | **Runtime dependencies** | none — no build step, no third-party packages |
 | **License** | MIT |
@@ -109,7 +109,7 @@ Install the DSH plugin dsh-side-branch into my web profile:
 
 ## 🚀 Usage
 
-Select text in the main session's body: an ask entry appears above the selection. It appears **only** there — not in the right-hand panels (file preview, settings, other plugins' panes) and not in an embedded sub-agent conversation hosted there, because those are not the main session's content. Click it, the right-hand panel opens, type your question and send. The selected text travels with the question as a quote.
+Select text in the main session's body. On DSH 0.3.0+ the official selection pill shows DSH's **Quote text** and this plugin's **Quote and ask** side by side; on older hosts the plugin's floating ask entry appears above the selection. In both cases the entry appears **only** in the main session's body — not in right-hand panels (file preview, settings, other plugins' panes), not in an embedded sub-agent conversation (the official pill's action hides itself there), because those are not the main session's content. Click it, the right-hand panel opens, type your question and send. The selected text travels with the question as a quote and is routed to that session's panel.
 
 There is a second entry point: a button on the right of the main session's composer opens the panel directly (it can be turned off in settings).
 
@@ -118,6 +118,7 @@ Inside the panel:
 | Where | What it does |
 | --- | --- |
 | Composer | Ask; keep asking follow-ups in the same branch — that branch owns its own history |
+| "Stop" (while a turn is running) | Stop only the current turn; the branch, its session and history stay, and you can keep asking |
 | "Clear" (bottom left) | End the current branch; the next question starts a new one |
 | Gear (bottom left) | Settings: the main-session quick-entry toggle |
 | Model row | Pick a model and reasoning effort for this branch alone; defaults to following the main session |
@@ -137,6 +138,14 @@ Closing the browser tab does not interrupt an in-flight answer; come back to the
 **Panel state is remembered.** Kept per *session + panel pane*, and survives a page refresh. After a side session has been idle for a while the plugin releases its live instance but keeps the record, and wakes it automatically on your next question.
 
 **Settings live in the browser.** This plugin's namespace does not appear in the official settings page, and that is a deliberate trade-off: going through the official settings service would require the platform-internal `schemastery` package, which is not resolvable from the plugin workspace. Settings are therefore persisted in client `localStorage`, with the host only validating them.
+
+**Auto-scroll follows the bottom, unless you scroll away.** The panel keeps the latest content in view by default. Scrolling up (wheel, touch, scrollbar, keyboard) so the view leaves the bottom by more than 8px pauses follow; after an upward wheel the pause is held (`wheelHold`) even if the view briefly comes within the threshold, until you scroll back to the bottom and wheel down, click **Scroll to bottom**, or send a new question. Expanding the inherited-content section no longer forces a jump to the bottom.
+
+**Reconnects and terminal errors.** A transient SSE connection error does not immediately fail the round: the panel keeps what it has and reconnects up to five times (1s / 2s / 4s / 8s / 8s), aligning on `snapshot`; only after the retries are exhausted does it show the connection-lost message. A `snapshot` with `status: 'error'` and an `error` field finishes the round with that reason; otherwise the client waits for the `error` frame. When the job no longer exists, the stream answers with an SSE `error` frame whose code is `side-branch/job-gone`, shown with the "job expired" copy.
+
+**Stop and Clear are different.** "Stop" stops only the current turn (`POST /side-branch/stop`); the side session and its history remain, and the next question can continue in the same branch. "Clear" ends the branch and releases the session (`POST /side-branch/close`), and the next question starts a new one. A pending ask that is superseded by stop or clear is invalidated and never writes back or opens a stream.
+
+**Route authentication across DSH versions.** DSH 0.3.0 removed `ctx.connection.requestRejection`; `dsh-host-webserver` now rejects unauthenticated requests at the route layer via `WebRoute.auth` (default `'required'`). The plugin registers `/side-branch` with explicit `auth: 'required'`, never `'anonymous'`, and only calls the old `requestRejection` fence when that method still exists (DSH ≤ 0.2.x). `connection` stays in `inject` for the old hosts; other APIs used here (`ctx.agents`, session, `agentPresets`, `tools.guard`, `workspaceRegistry`) were verified unchanged in 0.3.0.
 
 **Archived sessions, and why the branch is un-archived before every turn.** A side session is a real DSH session, so without help it would show up as an extra row in the sidebar. To keep the list clean the plugin *archives* it the moment it is created — archiving hides a session from the grouping surfaces without deleting it.
 
@@ -177,6 +186,8 @@ The rebuild is `reForkConversation`: create a fresh side session (seeded from th
 
 Because a rebuild creates a new side session, **`conversationId` changes whenever a rebuild happens**; `POST /side-branch/start` always answers `handoff: true`, so the panel does **not** draw a "a new segment starts here" divider — the history really is continuous.
 
+**Validation happens before a segment is committed.** `/start` checks the context estimate, concurrency, the new-conversation short window and the model-route precheck before it creates or re-forks anything; a rejection leaves the old segment intact and leaks no new one. Synchronous placeholders guard the await windows, and a new or woken segment gets its idle TTL immediately. While a re-fork is in flight the old segment is marked `handoffInFlight`: a TTL tick skips and re-arms, a concurrent `/start` gets "busy", and `/close` answers `busy` instead of disposing it. If delivering the question fails, the error response carries the new `conversationId` (plus `handoff` / `synced`) so the client adopts it; the branch notice is counted only after a successful `followup`, never on a failed delivery.
+
 The cache trade-off: the newly added content is the part the main session **just requested itself**, so it is probably still in the provider's hot cache, and the rebuilt request prefix lines up with it exactly (a cache read); under "frozen prefix + append", that same content is sent by this branch in that shape for the **first** time (a cache write).
 
 ### The replay discipline (read this before touching the code)
@@ -201,23 +212,25 @@ job.segments = [ { kind: 'reasoning'|'text'|'tool', text, turn, step }, … ]
 ```
 
 - `start` frames are split by `turn`/`step`: **the same step with a new `attemptId`** is a **retry inside that step** (only that step's segments are dropped, and a `reset` is emitted); **a changed `turn`/`step`** means **a new segment** (a `segment` frame is emitted, and nothing old is ever deleted).
-- `chunk` (`text-delta` / `reasoning-delta`) and `tool/call` append to the **current segment**; the terminal text from `assistant/message` **replaces only the current segment** (and only when it is non-empty, so a tool-only final step cannot leave a middle segment displayed as the final answer).
+- `chunk` (`text-delta` / `reasoning-delta`) and `tool/call` append to the **current segment**; the terminal text from `assistant/message` **replaces only the current segment** (and only when the current step has a non-empty text segment; otherwise no `replace` frame is sent, so a tool-only final step cannot leave a middle segment displayed as the final answer).
 - The `job.text` / `job.reasoning` shortcuts are **pure functions** of the segment array (`syncSegmentShortcuts`) ⇒ they cannot drift from it, and there is no "second source of truth".
 
 The complete SSE event and payload list:
 
 | Event | When | Payload |
 | --- | --- | --- |
-| `snapshot` | once, when a client (re)connects | `{ status, text, reasoning, segments, conversationId, stats? }` |
+| `snapshot` | once, when a client (re)connects | `{ status, text, reasoning, segments, conversationId, stats?, error?, code? }` (error/code present when status is `error`) |
 | `segment` | entering the next step (a new segment) | `{ turn, step }` |
 | `delta` | answer-text increment | `{ text, turn, step }` |
 | `reasoning` | reasoning increment | `{ text, turn, step }` |
 | `reset` | retry inside the same step (drops only that step) | `{ turn, step }` |
-| `replace` | terminal text replacing **the current segment** | `{ text, turn, step }` |
+| `replace` | terminal text replacing **the current text segment** (only when it exists) | `{ text, turn, step }` |
 | `tool` | an allow-listed tool was **executed** (tool name only, never the arguments) | `{ name, count, turn, step }` |
-| `done` / `stopped` / `error` | terminal states | `{ status, text, reasoning, segments, conversationId, stats?, error? }` |
+| `done` / `stopped` / `error` | terminal states | `{ status, text, reasoning, segments, conversationId, stats?, error?, code? }` |
 
 The client persists `segments` along with the round (`turn`/`step` included — they are tiny) and renders them in array order after a refresh; when **old data has no `segments`** they are synthesised from `answer`/`reasoning` (`normalizeSegments`) ⇒ an old panel does not come back empty after a refresh.
+
+If the job no longer exists, `GET /side-branch/stream` answers with an SSE `error` frame `{ status: 'error', code: 'side-branch/job-gone', error }` instead of a JSON body.
 
 ### What was inherited, and what was injected (layer 1 / layer 2)
 
@@ -231,10 +244,10 @@ After a re-fork the **new session has no usage yet** (the old `lastContextTokens
 
 ```text
 used ≈ the parent's last assistant/message input + cacheRead + cacheWrite (measured)
-     + (branch-history characters + this turn's question characters) × safety factor
+     + (model-visible characters of the branch history + this turn's question + any notice to be prepended this turn) × safety factor
 ```
 
-Above `contextWindow × 0.8` the turn is **refused** with `contextFull: { used, limit, window }`; when the window cannot be read a fallback limit is used. ⚠️ **`used` is an estimate** (the parent-prefix half is measured, the other half is estimated from character counts), so it is normal for the number in the panel to disagree with the real usage once that turn settles. The history is **never truncated**.
+The character count covers `reasoning`, tool-call arguments, non-text `tool/result` content, and `system` / `developer` / `user` messages — not just the visible text. The notice is counted only if it will actually be sent on this turn. Above `contextWindow × 0.8` the turn is **refused** with `contextFull: { used, limit, window }`; when the window cannot be read a fallback limit is used. The estimate runs before any create/re-fork, so a full context never destroys the current segment. ⚠️ **`used` is an estimate** (the parent-prefix half is measured, the other half is estimated from character counts), so it is normal for the number in the panel to disagree with the real usage once that turn settles. The history is **never truncated**.
 
 ### The startup orphan sweep and the instance lease
 
@@ -304,7 +317,7 @@ Measured: in a PTC parent session the PTC preamble applied from the first round,
 - **The cache hit rate is measured, not guaranteed.** The platform may **replace the system node in place** on the side session's first step (node 0) — the official wording is *"A prompt change that replaces a system node in place makes the request differ from that node's first token — in full when the node is node 0"* ⇒ if that happens, **everything from token 0 on is billed at full price**. A mismatched tool set also forces a new sequence. So there is no "always hits": 97%–98% is a measurement, not a promise. And **hitting the cache does not mean the tokens stop occupying the context window**: the `inputTokens + cacheRead + cacheWrite` total counts the cached tokens just the same.
 - With a `ptc` main session the branch **cannot use a single tool** (the only visible entry, `run_code`, is always denied). A custom preset saved from the PTC template also defeats the opening-time detection, wasting the first round.
 - After being denied by the guard, the model often **retries the same tool**, wasting a round. This is independent of PTC mode and was observed in both.
-- Verified on DSH `0.1.5-rc.2` (before the archive gate) and `0.1.7-rc.2` (with it). `0.1.6-alpha.2` was checked by reading its published packages only — it already has `unarchiveSession` and does **not** yet have `ArchivedSessionGate`, so the feature-detected path keeps it working — but no end-to-end run was done there. Also verified end-to-end on `0.2.0-rc.2`: the plugin loads, the `/side-branch` routes register, and the panel was exercised by hand.
+- Verified on DSH `0.1.5-rc.2` (before the archive gate) and `0.1.7-rc.2` (with it). `0.1.6-alpha.2` was checked by reading its published packages only — it already has `unarchiveSession` and does **not** yet have `ArchivedSessionGate`, so the feature-detected path keeps it working — but no end-to-end run was done there. Also verified end-to-end on `0.2.0-rc.2`: the plugin loads, the `/side-branch` routes register, and the panel was exercised by hand. On `0.2.1-rc.3` the routes answer (200 / 405) and the served client bundle carries the scoped entry. On `0.3.0-rc.2` the page loads without console errors, route auth works (200 / 405 / 401), the selection pill shows both buttons, quote → panel → streaming → recorded quote and cleared slot works, scroll follow pauses and resumes, and re-fork remembers the main-session and side-history tokens.
 - The MCP tool conclusion comes from reading the code path, not from a live test (`run_code` was tested live).
 - The effect of the branch preamble on model behaviour has not been quantified. It asks the model to say "this needs the main session" when it would have to read a file to answer; whether that makes the model overly conservative needs human judgement.
 

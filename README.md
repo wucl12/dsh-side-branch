@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/dsh-side-branch?label=npm&color=4D6BFE)](https://www.npmjs.com/package/dsh-side-branch)
 [![npm downloads](https://img.shields.io/npm/dm/dsh-side-branch?label=downloads)](https://www.npmjs.com/package/dsh-side-branch)
 [![License](https://img.shields.io/github/license/wucl12/dsh-side-branch?label=license)](LICENSE)
-[![DSH](https://img.shields.io/badge/DSH-0.1.5%20%E2%86%92%200.2.1-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH](https://img.shields.io/badge/DSH-0.1.5%20%E2%86%92%200.3.0-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
 
 English | [简体中文](./docs/README.zh-CN.md)
 
@@ -22,7 +22,7 @@ dsh plugin --profile web add dsh-side-branch
 
 `--profile` should be the profile you actually run (`web`, `desktop`, …). Requires Node.js ≥ 20 and `pnpm` on your `PATH`.
 
-> **Written by the agent itself.** Every line of code in this repository was written by DSH in a real session. The author's part was the workflow: setting the direction, reviewing the plans, and verifying the behaviour by hand. See [How this was built](#how-this-was-built).
+> **Written by the agent itself.** Every line of code in this repository was written by DSH in real sessions. The author's part was the workflow: setting the direction, reviewing the plans, and verifying the behaviour by hand. See [How this was built](#how-this-was-built).
 
 <p align="center">
   <img src="assets/panel-answering.png" alt="The branch streams its answer in the right sidebar" width="700">
@@ -58,7 +58,7 @@ Also available from a marketplace — [dsh-market](https://github.com/dsh-market
 
 ## How to use
 
-1. **Ask via selection:** select text in the main session and click the pop-up **Quote and ask**. The branch opens in the right panel with the passage quoted. That passage is recorded with the round as a collapsible quote block, and the composer's quote slot clears itself so the next question starts clean.
+1. **Ask via selection:** select text in the main session and click **Quote and ask** — on DSH 0.3.0 it sits beside DSH's own **Quote text** in the selection pill; on older hosts it is the floating entry above the selection. The branch opens in the right panel with the passage quoted. That passage is recorded with the round as a collapsible quote block, and the composer's quote slot clears itself so the next question starts clean.
 2. **Quick entry:** the `↗` button to the right of the main session's input opens the panel directly (can be disabled in settings).
 3. **Independent settings:** inside the panel you can give the current branch its own model and reasoning effort, without following the main session.
 
@@ -78,10 +78,11 @@ Also available from a marketplace — [dsh-market](https://github.com/dsh-market
 | `0.1.7-rc.2` | ✅ verified (archive gate) |
 | `0.2.0-rc.2` | ✅ verified — loads, `/side-branch` routes register, panel exercised by hand |
 | `0.2.1-rc.3` | ✅ verified — loads, `/side-branch` routes register and answer (200 / 405 + `Allow`), and the served client bundle carries the scoped quote entry |
+| `0.3.0-rc.2` | ✅ verified — loads with no console errors, routes are authenticated at the webserver layer (GET/POST `/settings` 200, PUT 405, no credentials 401), both selection buttons appear side by side, quote → panel → streaming → recorded quote/cleared slot, scroll follow stays paused after wheel-up and resumes at the bottom, re-fork keeps the main-session and side-history markers without re-injecting the notice, and stopping a streaming answer keeps the session so an immediate follow-up answers on the same `conversationId` (no `/close`, no "new segment" divider) |
 
-The version-dependent seams (the archive gate, `unarchiveSession`) are feature-detected at runtime rather than compared by version number, which is why one published version serves all four. Details in [`docs/TECHNICAL.md`](docs/TECHNICAL.md).
+The version-dependent seams (the archive gate, `unarchiveSession`, the route-auth change and the selection-actions slot) are feature-detected at runtime rather than compared by version number, which is why one published version serves all five. Details in [`docs/TECHNICAL.md`](docs/TECHNICAL.md).
 
-The quote entry added in `0.2.2` needs the conversation-surface markers DSH renders around a session's body (`[data-conversation-content]`, or `[data-conversation-scroll]` on older hosts). On a host that renders neither, the entry stays hidden rather than guessing — everything else in the plugin is unaffected.
+On DSH 0.3.0+ the plugin registers **Quote and ask** in the official selection pill next to DSH's **Quote text** (the `conversation.chat.selection-actions` slot) and hides it in right-sidebar embedded conversations; the old floating entry is used only when that slot is unavailable. The floating entry added in `0.2.2` needs the conversation-surface markers DSH renders around a session's body (`[data-conversation-content]`, or `[data-conversation-scroll]` on older hosts); where neither is rendered it stays hidden rather than guessing — everything else in the plugin is unaffected.
 
 ## Security & limitations
 
@@ -108,9 +109,21 @@ Side-chat plugins here differ mainly in where the answer ends up and what the si
 
 ## How this was built
 
-This plugin is a dogfooding result: the entire codebase — host half, client half, and the self-checks under `scripts/` — was written by DSH itself, working against the contracts in [`AGENTS.md`](AGENTS.md). No line of code was written by hand.
+I'm a C# programmer. I had also built a few C# plugins the old way — read the docs, poke at an API, keep what runs. DSH was a different world. I didn't know what language its plugins were written in, how the runtime started, or where the files were supposed to go. A few days in, I had not set out to build a plugin. What I had was a pile of small questions with nowhere to go: what is this "gate" for? Why does this line check a version number? Could you give me a smaller example of what you just wrote? None of them was clever. They were how I read what DSH had made.
 
-The human part was the workflow around it: choosing what to build, setting the direction, reviewing each plan before it was carried out, and verifying the result by hand in a real session. When that verification found something wrong, it went back as a requirement — which is how the archive-gate fix, the multi-segment answer bug and the re-fork design were found.
+Those questions have two problems. Away from the conversation that produced them, they stop making sense. Inside the main session, I don't want an explanation I need for one minute to be carried into every later turn. What I wanted was closer to raising a hand in class: ask, listen, sit down, and let the teacher continue without the question taking up the board.
+
+I looked at the side-chat plugins that already existed. One was bigger than what I needed, like hiring a housekeeper to pass a message. One reached into DSH's internals and would come apart on the next upgrade. Another could follow up, but by the third question it had forgotten the first. So I tried an experiment: DSH would write the plugin and I would not write code. I did read code, often with DSH explaining it to me; I just never wrote any. My job was to decide what it should be like, read the plans, use the thing, and stop when something felt wrong. That working agreement became [`AGENTS.md`](AGENTS.md).
+
+The first version appeared on 25 September 2026. Two days later the branch was rebuilt on every follow-up, because a branch that cannot see what the main session just learned is close to a search box. DSH kept updating and the plugin kept following. A good part of that work was filling seams left by the updates. DSH 0.1.7 gave "archived" a second meaning — an archived session could no longer run — and this plugin hides its sessions by archiving them. DSH 0.3.0 removed the route hook the plugin used for authentication, and put its own "Quote text" button where our floating entry had been. The first showed up as every question being "blocked by security policy"; the second as every `/side-branch` request returning 400 and two quote buttons sitting on top of each other.
+
+These things rarely announce themselves in a code review. They arrive as a quiet "wait": Why is only the last paragraph of this answer here? Why is the panel still empty? Why was this question blocked? I wrote down the page, the steps and what I had expected, and handed it back. DSH found the cause, fixed it, and added the lesson to the agreement. Some of the decisions behind those fixes look small and are not: read-only could mean hiding tools from the prompt, or it could mean refusing them when they are actually called. We chose the second, because the first changes the branch's prompt prefix, makes it differ from the main session, and loses the cache. Choices like that are written up in [`docs/TECHNICAL.md`](docs/TECHNICAL.md).
+
+What's left for me is part product, part quality control. Generation takes minutes; deciding what deserves to stay is where the hours go. Sometimes it is a sentence that reads wrong. Sometimes it is opening the browser console and finding an error the page had swallowed. So the repository now has 184 host assertions and 92 client-side runtime checks. The client check actually runs the browser half and feeds it stream events of the real shape; when we wrote the first one, we broke a copy of the code on purpose to make sure the check would fail. A check that can only pass is not a check.
+
+The 0.3.0 selection entry came out of the same loop. DSH now has its own "Quote text" action, in the place our floating button used to occupy. The host exposes a slot for other actions, so "Quote and ask" moved into the official pill beside it, and hides itself inside embedded conversations in the right sidebar, since those are not the main session. That felt like a better answer than competing for the floating position. The route-auth change was quieter: the old hook was gone, and every `/side-branch` request answered 400 until the plugin moved to the host's new seam.
+
+There is no line of this plugin I wrote by hand. I ask questions, make calls, say "that isn't right", and look again in the next version. Generating it takes minutes. Deciding that it should stay takes longer. That slower part is what got the plugin to 0.3.0.
 
 ## Documentation
 

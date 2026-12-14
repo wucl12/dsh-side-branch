@@ -2,6 +2,47 @@
 
 [中文](#中文版本记录) · English · [README](../README.md)
 
+## 0.3.0
+
+Compatibility with DSH `0.3.0-rc.2`, the official selection pill, and a round of host/client robustness fixes. Released 2026-12-15.
+
+### Added
+
+- **Official selection actions.** DSH 0.3.0 renders its "Quote text" action in the selection pill (`[data-selection-action-bar]`) and exposes the `conversation.chat.selection-actions` slot (owner props `readText` / `clearSelection` / `dismiss`). The plugin registers `SideBranchSelectionAction` in that slot, so **Quote and ask** sits beside the official action; clicking it publishes the quote to that session's panel, opens the right sidebar, clears the selection and dismisses the pill. The action hides itself inside right-sidebar embedded conversations (`[data-sidebar-chat]`, `[data-sidebar-right-panel]`, `[data-sidebar-right-session]`, `[data-chat-aside]`). Older hosts without the slot keep the floating selection entry; the floating entry is hidden only when the official slot is actually available (`ctx.slots.spec('conversation.chat.selection-actions') !== undefined`) or an official pill is on screen (`[data-selection-action-bar]`), not merely because `[data-text-interaction-surface]` / `[data-text-interaction-source]` exists.
+- **Scroll follow controls.** Auto-scroll follows the bottom by default. Leaving the bottom (threshold 8px) by wheel, touch, scrollbar or keyboard pauses follow; after an upward wheel `wheelHold` keeps it paused until the user reaches the bottom and wheels down, clicks the new **Scroll to bottom** button (`.dsh-side-branch-follow`), or sends a new question. Expanding **Inherited from the main session** no longer forces a scroll to the bottom.
+- **SSE reconnection.** A transient connection-level error keeps the current content and reconnects with backoff 1s / 2s / 4s / 8s / 8s (at most 5 attempts), aligning via `snapshot`; only after the attempts are exhausted does the panel report `streamLost`. A `snapshot` with `status: 'error'` and an `error` finishes with the real reason; otherwise the panel waits for the `error` frame. If the job is gone, the host answers with an SSE `error` frame `{ status: 'error', code: 'side-branch/job-gone', error }` and the panel shows the `jobGone` copy.
+- The composer grows with its content (36–336px).
+
+### Changed
+
+- **DSH 0.3.0 route auth.** DSH 0.3.0 removed `ctx.connection.requestRejection`; `dsh-host-webserver` now authenticates at the route layer through `WebRoute.auth` (default `'required'`). The plugin registers its route with explicit `auth: 'required'` and never `'anonymous'`, and only calls the old fence when `typeof ctx.connection?.requestRejection === 'function'`. `connection` stays in `inject` for older hosts; `ctx.agents` / session / `agentPresets` / `tools.guard` / `workspaceRegistry` APIs were checked and are unchanged.
+- **Validation before commit in `/start`.** Context estimation, concurrency, the new-conversation short window and the model-route precheck now run before any create/re-fork commit; a failure leaves the old session untouched and leaks no new segment. Placeholders (`jobSlot`, `pendingNewConversations`, `pendingResumes`) are taken synchronously before awaits and released in `finally`. New or woken segments get their TTL immediately; `handoffInFlight` protects a re-fork (a TTL tick skips and re-arms; `/close` returns `busy`).
+- **Context estimation scope.** The estimate now counts `reasoning`, tool-call arguments, non-text tool-result content and `system` / `developer` / `user` messages, and includes the prospective branch notice in the question length.
+- **Branch notice is counted only when actually delivered.** `noticeSent` and `sideHasBranchNotice(...)` over the filled `branchNoticeText(...)` decide whether the notice exists in history; a failed `followup` does not consume it.
+- **Stream and error payloads.** `deliver-failed` responses carry `conversationId` / `handoff` / `synced`; a `snapshot` for a failed job carries `error` / `code`; `replace` is sent only when the current step has a text segment; `reasoningEffort` is read only from `requestHeader().config` (no `parent.options` fallback — in 0.3.0 it is the default-model getter). New `localeForStream` / `HOST_TEXT.jobGone`.
+- **Stop vs. clear.** Stop sends only `/stop` for the job, keeps the session and can adopt a new `conversationId`; only Clear sends `/close`. A stale ask during clear/stop is invalidated and no longer writes back or opens a stream.
+
+### Fixed
+
+- `quoteBus` fallback buckets by `sessionId`, fixing quote leakage across sessions; `insideMainConversation` also excludes `[data-chat-aside]`.
+- `normalizeRound` keeps the validated `stats`, so usage rows no longer reset after a refresh.
+- `replace` replaces only the matching `turn`/`step` segment; the host emits it only when that step has a text segment.
+- Persistence overflow trims the oldest rounds while keeping the mounted bucket; restore keeps the latest 50 rounds.
+- Inherited content is refetched for the new `conversationId` after a re-fork, in the expanded state.
+- The model menu closes on Escape from any focus and returns focus; full-width colons are joined according to language; `hostErrorPreview` is truncated and cleaned.
+- `/start` error responses are parsed as JSON, preserving `error` / `code` / `status` / `conversationId` and other fields; an ask adopts the new `conversationId` from the error.
+
+### Compatibility
+
+- Verified on DSH `0.3.0-rc.2`: the page loads with no console errors; route auth works (GET/POST `/side-branch/settings` 200, PUT 405, no credentials 401); the selection pill shows both buttons; quote → side panel → streaming answer → quote block recorded and quote slot cleared; scroll follow stays paused after a wheel-up and resumes at the bottom; re-fork remembers `ALPHA` / `GAMMA` from the main session and `BETA` from the side history, the inherited turn count goes 1 → 2, and the notice is not re-injected; stopping a long streaming answer returns `/stop` 200 and marks that round stopped while keeping the session, and an immediate follow-up answers on the same `conversationId`, with zero `/close` calls, history intact and no "new segment" divider.
+- `scripts/smoke.mjs`: **184 PASS, 1 SKIP** (the `dsh.client.inject` existence check is skipped by design when no DSH install directory is found). A new section ⑪ covers host robustness, mostly with source-shape assertions plus a runtime check of `sideHasBranchNotice`.
+- `scripts/client-check.mjs`: **92 items all pass** (50 added: scroll follow, official selection slot, SSE reconnect, stop/clear races, etc.).
+
+### Notes
+
+- The full re-render / `React.memo` refactor (B5) was not done; this release contains the fixes above only.
+- Older DSH hosts remain supported through feature detection: the old floating selection entry and the old `requestRejection` fence are used when the new seams are absent.
+
 ## 0.2.2
 
 Two bugs fixed. Both were cases of a branch behaving differently from the main session for no good reason.
@@ -69,6 +110,47 @@ First public release.
 - Zero third-party runtime dependencies, no build step.
 
 ## 中文版本记录
+
+## 0.3.0
+
+兼容 DSH `0.3.0-rc.2`，接入官方划选胶囊，并集中修复一轮宿主与客户端健壮性问题。发布日期：2026-12-15。
+
+### 新增
+
+- **官方划选操作槽。** DSH 0.3.0 的「引用文本」按钮在划选胶囊 `[data-selection-action-bar]` 里，并提供扩展槽 `conversation.chat.selection-actions`（owner props `readText` / `clearSelection` / `dismiss`）。插件用 `SideBranchSelectionAction` 注册该槽，与「引用文本」并排显示「引用并提问」；点击后把引用投递到该 session 对应的侧面板、打开右栏、清选区并 dismiss。右栏嵌入会话（`[data-sidebar-chat]`、`[data-sidebar-right-panel]`、`[data-sidebar-right-session]`、`[data-chat-aside]`）里隐藏该按钮。旧版宿主没有该槽时回退到浮动划选入口；只有官方槽真的可用（`ctx.slots.spec('conversation.chat.selection-actions') !== undefined`）或页面存在官方胶囊（`[data-selection-action-bar]`）时才隐藏旧浮动入口，不再仅因常驻的 `[data-text-interaction-surface]` / `[data-text-interaction-source]` 而隐藏。
+- **滚动跟随控制。** 默认跟随底部。用户用滚轮、触摸、滚动条或键盘使视图离开底部（阈值 8px）即暂停跟随；滚轮上滚后由 `wheelHold` 保持暂停，直到滚回底部并向下滚轮、点击新增的「回到底部」按钮（`.dsh-side-branch-follow`），或发送新问题才恢复。展开「已继承主会话」不再强制滚到底部。
+- **SSE 重连。** 连接层的瞬时 error 会保留当前内容，按 1s / 2s / 4s / 8s / 8s 最多重连 5 次，每次用 `snapshot` 对齐；重连耗尽才报 `streamLost`。`snapshot` 的 `status: 'error'` 且带 `error` 时用真实原因收尾，否则等 `error` 帧。job 不存在时宿主改发 SSE `error` 帧 `{ status: 'error', code: 'side-branch/job-gone', error }`，面板显示 `jobGone` 文案。
+- 输入框随内容自增高（36–336px）。
+
+### 变更
+
+- **DSH 0.3.0 路由鉴权。** DSH 0.3.0 移除了 `ctx.connection.requestRejection`，改由 `dsh-host-webserver` 的 `WebRoute.auth`（默认 `'required'`）在路由层鉴权。插件注册路由时显式写 `auth: 'required'`，绝不写 `'anonymous'`；只有 `typeof ctx.connection?.requestRejection === 'function'` 时才调用旧栅栏。`connection` 仍留在 `inject` 里兼容旧版；`ctx.agents` / session / `agentPresets` / `tools.guard` / `workspaceRegistry` 等 API 经核对无变化。
+- **`/start` 校验前移。** 上下文估算、并发、新开段短窗与模型路由预检都在任何 create/re-fork 之前完成；失败不破坏老会话、不泄漏新段。`jobSlot` / `pendingNewConversations` / `pendingResumes` 同步占位，`finally` 释放。新建或唤醒的段立即挂 TTL；`handoffInFlight` 保护 re-fork 期间的交接（TTL 跳过时重挂，`/close` 返回 `busy`）。
+- **上下文估算口径。** 估算覆盖 `reasoning`、工具调用参数、非文本 `tool/result`、`system` / `developer` / `user` 消息，并把本轮将拼上的引导词计入问题长度。
+- **引导词只按实际投递计数。** 用 `noticeSent` 与 `sideHasBranchNotice(...)` 对已填充的 `branchNoticeText(...)` 判定历史里是否真有引导词；`followup` 失败的那一轮不占引导词。
+- **流与错误载荷。** `deliver-failed` 响应带 `conversationId` / `handoff` / `synced`；失败任务的 `snapshot` 带 `error` / `code`；`replace` 只在当前 step 有 text 段时发送；`reasoningEffort` 只从 `requestHeader().config` 取（不加 `parent.options` 兜底 —— 0.3.0 中它是默认模型选择器的 getter）。新增 `localeForStream` / `HOST_TEXT.jobGone`。
+- **停止与清空语义。** 停止只对 job 发 `/stop`，保留会话并可采纳新的 `conversationId`；只有清空才发 `/close`。清空/停止期间旧的 ask 失效，不再写回或开流。
+
+### 修复
+
+- `quoteBus` 的 fallback 按 `sessionId` 分桶，修复跨会话引用串味；`insideMainConversation` 增加 `[data-chat-aside]` 排除。
+- `normalizeRound` 保留校验后的 `stats`，刷新后用量行不再归零。
+- `replace` 按 `turn`/`step` 只替换对应段；宿主也只在当前 step 有 text 段时才发。
+- 持久化超限时优先裁剪最旧轮次并保留挂载中的桶；恢复时保留最近 50 轮。
+- 继承内容在 `conversationId` 变化（re-fork）时自动按新 id 重拉，展开态保持正确。
+- 模型菜单按 Esc 可从任意焦点关闭并归还焦点；全角冒号按语言拼接；`hostErrorPreview` 截断清理。
+- `/start` 错误响应解析 JSON body，保留 `error` / `code` / `status` / `conversationId` 等字段；ask 采纳错误中的新 `conversationId`。
+
+### 兼容性
+
+- 已在 DSH `0.3.0-rc.2` 上验证：页面加载无控制台错误；路由鉴权正常（GET/POST `/side-branch/settings` 200、PUT 405、无凭据 401）；划选胶囊两颗按钮并排；引用 → 侧面板 → 流式回答 → 引用块入档/引用槽清空；滚动跟随在滚轮上滚后保持暂停、回到底部恢复；re-fork 同时记住主会话的 `ALPHA` / `GAMMA` 与侧枝历史的 `BETA`，继承轮数 1 → 2，且不重复注入引导词；长回答流式中点「停止」返回 `/stop` 200、该轮标为已停止且会话保留，随后立即追问能在同一 `conversationId` 正常回答，`/close` 次数为 0、历史未丢、不出现「新的一段」分隔线。
+- `scripts/smoke.mjs`：**184 PASS、1 SKIP**（找不到 DSH 安装目录时按设计跳过 `client.inject` 存在性核验）。新增第 ⑪ 节守宿主健壮性，以源码级形状断言为主，含 `sideHasBranchNotice` 的运行时检查。
+- `scripts/client-check.mjs`：**92 项全过**（新增 50 项：滚动跟随、官方划选槽、SSE 重连、stop 竞态等）。
+
+### 备注
+
+- 未做 B5 全量重渲染 / `React.memo` 重构；本次只包含上述修复。
+- 旧版 DSH 继续通过特性探测兼容：新接缝不存在时走旧浮动划选入口与旧 `requestRejection` 栅栏。
 
 ## 0.2.2
 

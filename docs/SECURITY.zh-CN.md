@@ -16,8 +16,7 @@
 - **guard 绕过**：任何能让侧枝会话执行白名单外工具（写文件、跑命令、开孙子会话、改宿主）
   的路径，包括 `run_code`（PTC）与 `mcp__*` 工具。
 - **答案回流**：任何能让侧枝会话的回答进入主会话模型上下文的路径。
-- **宿主路由绕过**：不经过 `ctx.connection.requestRejection` 就访问 `/side-branch/*`，
-  或客户端能让宿主执行未校验输入（问题长度、模型标识、`conversationId` 归属）。
+- **宿主路由绕过**：未经鉴权就访问 `/side-branch/*` —— DSH ≤ 0.2.x 是不经过 `ctx.connection.requestRejection`，DSH ≥ 0.3.0 是不经过 webserver 路由层鉴权（`WebRoute.auth`，插件显式注册为 `required`）—— 或客户端能让宿主执行未校验输入（问题长度、模型标识、`conversationId` 归属）。
 - **客户端 XSS / 注入**：渲染答案或引用原文时执行脚本。
 
 ## 不算安全问题的（设计上就是这样）

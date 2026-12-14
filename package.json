@@ -1,6 +1,6 @@
 {
   "name": "dsh-side-branch",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "A read-only branch: quote text in the main session to ask follow-ups without polluting its model context. · DSH 只读侧枝：划选文字即可追问，答案不进入主会话的模型上下文。",
   "keywords": [
     "dsh",
