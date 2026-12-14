@@ -14,6 +14,10 @@
  *   …
  *   ⑩ **与主会话对齐（0.2.2）**：一轮**没有总时长上限**（只有停滞看门狗），
  *      划选入口只认主会话正文区（作用域判据的形状；真实行为由 client-check 的假 DOM 驱动）。
+ *   ⑪ **宿主侧健壮性（0.3.0 兼容）**：路由信任栅栏新旧兼容 + `auth: 'required'`、
+ *      re-fork 失败不丢旧段/不泄漏、上下文估算口径、引导词只在实际投递后计数、
+ *      并发同步占位、snapshot 带 error、job-gone 走 SSE、replace 按当前 step 守卫。
+ *      （均为源码级形状断言，真实并发 / SSE 行为需端到端验证。）
  *
  * ⚠️ 它**不验证**回答质量、真实 guard 拦截、SSE 逐词流式与界面 —— 那些必须在真宿主里跑。
  *
@@ -70,6 +74,7 @@ const prefixRoutes = routes.filter((r) => r.kind === 'prefix')
 check(prefixRoutes.length === 1, `注册了 1 条 prefix 路由（实际 ${prefixRoutes.length}）`)
 check(prefixRoutes[0]?.path === '/side-branch', `路由前缀为 /side-branch（实际 ${prefixRoutes[0]?.path}）`)
 check(typeof prefixRoutes[0]?.handler === 'function', '路由带 handler')
+check(prefixRoutes[0]?.auth === 'required', "webServer 路由显式 auth: 'required'（0.3.0+ 默认 required；不声明 anonymous）")
 check(effects.length >= 2, `注册了卸载 effect（实际 ${effects.length}）`)
 
 for (const off of disposers) off()
@@ -431,13 +436,13 @@ check(/const refused = '[^']*\[data-side-branch-menu\]/.test(clientSource), '划
 //   挂在轮次列表 `.dsh-side-branch-rounds`（`display:flex`、不滚动）上时 `scrollTop = scrollHeight`
 //   是**空操作** —— 现象是"问了之后回答不出现"（其实已在 DOM 里，只是落在可视区外）。
 check(
-	/const scrollRef = react\.useRef\(null\)/.test(clientSource) && /dsh-side-branch-scroll', ref: scrollRef/.test(clientSource),
+	/const scrollRef = react\.useRef\(null\)/.test(clientSource) && /className: 'dsh-side-branch-scroll',[\s\S]{0,120}?ref: scrollRef/.test(clientSource),
 	'自动滚底挂在可滚动的那一层（挂在轮次列表上是空操作，答案会落在可视区外）',
 )
 check(!/answerRef/.test(clientSource), '旧的 answerRef（挂错元素）已删除，别改回去')
 check(
-	/inheritedOpen,/.test(clientSource),
-	'继承区展开/收起也触发重新滚底（它也在滚动容器里，会把下方内容顶出去）',
+	/const onScrollContainer = \(\) => \{/.test(clientSource) && /const onWheelContainer = \(event\) => \{/.test(clientSource) && /if \(followingRef\.current !== true\) return/.test(clientSource),
+	'自动跟随可被用户上滚暂停、回底恢复（不再无条件把用户拽到底）',
 )
 // ★ 主会话的**思考**在种子里，而且 `dsh-llm-deepseek` 会把 assistant 历史的 reasoning 序列化成
 //   `{ type: 'thinking' }` 发出去（只有 user / tool-result 内容才丢掉它）⇒ 继承摘要必须算它、
@@ -552,6 +557,168 @@ check(/data-conversation-region="composer"/.test(clientSource), '判据排除 co
 check(/if \(insideMainConversation\(startElement\) === false\) return ''/.test(clientSource), 'selectionText 真的走了这个判据（不是定义了没用）')
 check(/\.dsh-side-branch-panel/.test(clientSource), '本插件面板仍在黑名单里（作用域判据之外的第二道）')
 
+// ─────────────────────────────────────────── 宿主侧健壮性（re-fork 失败路径 / 估算 / 引导词 / 并发 / SSE / 路由兼容）
+//
+// 这一节对应 0.2.x 之后的一轮宿主侧修复；除明确标注「运行时检查」的一条外均为源码级形状断言，
+// 真实并发 / SSE 行为仍需端到端验证（标签里不写运行时结论）。
+//   · A：上下文/并发校验前移，re-fork 成功后失败响应必须带回新 conversationId；新段不得无人认领。
+//   · B：上下文估算覆盖 reasoning / 工具调用参数 / 非文本 tool-result，并计入首轮引导词。
+//   · C：引导词只按实际写入历史计（noticeSent / sideHasBranchNotice），followup 失败不吞掉它。
+//   · D：新建段 / 唤醒 / re-fork 的同步占位（先占位再 await，finally 释放）。
+//   · E：snapshot 带 error/code；job 不存在走 SSE error 帧（job-gone）。
+//   · F：replace 只针对当前 step 的 text 段；当前 step 没有就不发。
+//   · 路由：0.3.0+ 由 webserver 按默认 required 鉴权；旧版才用 session 探测后的 requestRejection。
+const handleStartBody = /async function handleStart\(ctx, payload, res\) \{[\s\S]*?\n\}/.exec(hostSource)?.[0]
+const handleStreamBody = /function handleStream\(jobId, req, res, locale = 'zh'\) \{[\s\S]*?\n\}/.exec(hostSource)?.[0]
+const modelCharsBody = /function contentCharsOf\(blocks\) \{[\s\S]*?\nfunction sideHasBranchNotice/.exec(hostSource)?.[0]
+const replaceSegmentBody = /function replaceCurrentSegment\(job, kind, text\) \{[\s\S]*?\n\}/.exec(hostSource)?.[0]
+const noticeCheckBody = /function sideHasBranchNotice\(events\) \{[\s\S]*?\n\}/.exec(hostSource)?.[0]
+const ttlBody = /function scheduleConversationTtl\(conv\) \{[\s\S]*?\n\}/.exec(hostSource)?.[0]
+const closeBody = /async function handleClose\(payload, res\) \{[\s\S]*?\n\}/.exec(hostSource)?.[0]
+check(handleStartBody !== undefined, 'handleStart 可从源码提取（健壮性断言的目标）')
+check(handleStreamBody !== undefined, 'handleStream 可从源码提取（健壮性断言的目标）')
+
+// 路由兼容
+check(
+	/typeof connection\.requestRejection === 'function'/.test(hostSource) && /connection\.requestRejection\(req\)/.test(hostSource),
+	'源码检查：requestRejection 经 typeof 探测后才调用（0.3.0 已移除该方法）',
+)
+check(!/ctx\.connection\.requestRejection\(/.test(hostSource), '不硬调 ctx.connection.requestRejection(req)')
+check(!/auth:\s*'anonymous'/.test(hostSource), "不声明 anonymous（新版保持默认 required 准入）")
+check(mod.inject.includes('connection'), 'inject 仍保留 connection（旧版信任栅栏使用）')
+
+// A：校验前移 + handoff 后失败带新 id + 新段生命周期
+const estimateAt = (handleStartBody ?? '').indexOf('estimateRequestTokens(parent, sideChars, questionChars)')
+const reforkAt = (handleStartBody ?? '').indexOf('await reForkConversation(ctx, parent, conv, effective, locale)')
+const createAt = (handleStartBody ?? '').indexOf('await createConversation(ctx, parent, effectiveForNew, locale)')
+check(
+	estimateAt > 0 && estimateAt < reforkAt && estimateAt < createAt,
+	'源码检查：estimateRequestTokens 调用位于 reFork/create 调用之前（防止再次后置；不证明运行时顺序）',
+)
+check(
+	/sendError\(res, 200, 'side-branch\/deliver-failed', job\.error, \{[\s\S]{0,200}?conversationId: conv\.id/.test(handleStartBody ?? ''),
+	'源码检查：deliver-failed 的 sendError extra 里带 conversationId（相邻代码也有 handoff/synced）',
+)
+check(
+	/scheduleConversationTtl\(conversation\)/.test(hostSource) && (hostSource.match(/scheduleConversationTtl\(conversation\)/g) ?? []).length >= 2,
+	'源码检查：createConversation / resumeConversation 路径调用 scheduleConversationTtl（失败兜底睡觉的代码路径存在）',
+)
+check(
+	/conv\.handoffInFlight === true/.test(handleStartBody ?? '') && /conv\.handoffInFlight = true/.test(handleStartBody ?? ''),
+	'源码检查：handoffInFlight 进入 busy 判据且在 re-fork 前置位（并发的运行时行为需端到端）',
+)
+
+// B：估算口径 + 首轮引导词计入
+check(
+	modelCharsBody !== undefined && /reasoning/.test(modelCharsBody) && /tool\/result/.test(modelCharsBody) && /JSON\.stringify\(block\)/.test(modelCharsBody),
+	'源码检查：估算 helper 引用 reasoning、tool/result 与非文本块的 JSON 长度',
+)
+check(
+	/sideHistoryChars\(prospectiveSideOwn\)/.test(handleStartBody ?? '') && /questionChars = question\.length \+ prospectiveNotice\.length/.test(handleStartBody ?? ''),
+	'源码检查：questionChars 含 prospectiveNotice.length，估算使用 sideHistoryChars',
+)
+
+// C：引导词只在实际投递成功后计入
+check(
+	handleStartBody !== undefined &&
+		handleStartBody.indexOf('conv.child.followup(userMessage(text))') > 0 &&
+		handleStartBody.indexOf('conv.rounds += 1') > handleStartBody.indexOf('conv.child.followup(userMessage(text))'),
+	'源码检查：conv.rounds += 1 位于 followup 调用之后',
+)
+check(
+	/const withNotice = conv\.noticeSent !== true && conv\.skipPrependNotice !== true/.test(handleStartBody ?? ''),
+	'源码检查：withNotice 依据 noticeSent / skipPrependNotice',
+)
+check(
+	/sideHasBranchNotice\(sideOwn\)/.test(reforkBody ?? '') && /next\.skipPrependNotice = oldNoticeDelivered/.test(reforkBody ?? '') && /next\.noticeSent = oldNoticeDelivered/.test(reforkBody ?? ''),
+	'源码检查：re-fork 调用 sideHasBranchNotice(sideOwn) 并赋给 skipPrependNotice/noticeSent',
+)
+check(
+	noticeCheckBody !== undefined &&
+		/const plainNotice = branchNoticeText\(false\)/.test(noticeCheckBody) &&
+		/const ptcNotice = branchNoticeText\(true\)/.test(noticeCheckBody) &&
+		/text\.startsWith\(plainNotice\) \|\| text\.startsWith\(ptcNotice\)/.test(noticeCheckBody) &&
+		!/PROMPT_TEXT\.(notice|ptcNotice)/.test(noticeCheckBody),
+	'源码检查：sideHasBranchNotice 比较的是实际发送文本（branchNoticeText(false/true)，已 fill {tools}），不是未 fill 的 PROMPT_TEXT 模板',
+)
+// ★ 运行时检查：在最简 mock 里求值真实的 sideHasBranchNotice —— 已 fill 的普通/PTC 引导词都要识别，普通问题不能误判。
+//   （若函数退回 startsWith(PROMPT_TEXT.notice)，这里会因未定义 PROMPT_TEXT 而失败。）
+let noticeRuntimeOk = false
+if (noticeCheckBody !== undefined) {
+	try {
+		const evaluateNotice = new Function('branchNoticeText', 'textOf', 'return (' + noticeCheckBody + ')')
+		const hasNotice = evaluateNotice(
+			(ptc) => (ptc === true ? 'PTC_NOTICE\n\n' : 'PLAIN_NOTICE\n\n'),
+			(content) => (Array.isArray(content) && typeof content[0]?.text === 'string' ? content[0].text : ''),
+		)
+		const eventWith = (text) => [{ type: 'user/message', data: { content: [{ type: 'text', text }] } }]
+		noticeRuntimeOk =
+			hasNotice(eventWith('PLAIN_NOTICE\n\nhello')) === true &&
+			hasNotice(eventWith('PTC_NOTICE\n\nhello')) === true &&
+			hasNotice(eventWith('hello')) === false
+	} catch {
+		noticeRuntimeOk = false
+	}
+}
+check(noticeRuntimeOk, '运行时检查：sideHasBranchNotice 用实际已 fill 的引导词文本匹配（plain/PTC 都识别，普通问题不误判）')
+check(
+	/noticeSent: conv\.noticeSent === true/.test(hostSource) && /noticeSent: record\.noticeSent/.test(hostSource),
+	'源码检查：sleeping / resume 对象字段含 noticeSent',
+)
+
+// D：同步占位
+check(
+	/pendingNewConversations\.has\(newConversationKey\(sessionId, question\)\)/.test(hostSource) &&
+		(handleStartBody ?? '').indexOf('pendingNewConversations.add(pendingNewKey)') > 0 &&
+		(handleStartBody ?? '').indexOf('pendingNewConversations.add(pendingNewKey)') < (handleStartBody ?? '').indexOf('await createConversation(ctx, parent, effectiveForNew, locale)'),
+	'源码检查：pendingNewConversations.add 发生在 createConversation 之前（并发双击的运行时行为需端到端）',
+)
+check(
+	/const pendingJobSlots = new Set\(\)/.test(hostSource) && /function acquireJobSlot\(\)/.test(hostSource) && /function releaseJobSlotToken\(token\)/.test(hostSource) &&
+		/finally \{[\s\S]{0,200}?releaseJobSlot\(\)[\s\S]{0,200}?pendingResumes\.delete\(pendingResumeId\)[\s\S]{0,200}?pendingNewConversations\.delete\(pendingNewKey\)/.test(handleStartBody ?? ''),
+	'源码检查：finally 中出现 releaseJobSlot / pendingResumes / pendingNewConversations 的清理调用（并发上限的运行时效果需端到端）',
+)
+check(/pendingResumes\.has\(wanted\)/.test(handleStartBody ?? ''), '源码检查：唤醒路径检查 pendingResumes.has(wanted)（并发唤醒的运行时行为需端到端）')
+check(
+	ttlBody !== undefined && /conv\.handoffInFlight === true/.test(ttlBody) && (ttlBody.match(/scheduleConversationTtl\(conv\)/g) ?? []).length >= 1,
+	'源码检查：TTL 跳过时检查 handoffInFlight，并在跳过后重新挂表',
+)
+check(
+	closeBody !== undefined && /conv\.handoffInFlight === true/.test(closeBody) && /status: 'busy'/.test(closeBody),
+	"源码检查：handleClose 在 re-fork 交接待处理期间拒绝释放（返回 busy）",
+)
+
+// E：SSE 载荷
+check(
+	handleStreamBody !== undefined && /job\.status === 'error'[\s\S]{0,200}?error: job\.error \?\? hostTexts\(job\.locale\)\.askFailed/.test(handleStreamBody),
+	'源码检查：handleStream 的 snapshot 分支含 error/code 表达式（真实重连行为需端到端）',
+)
+check(
+	hostSource.includes("code: 'side-branch/job-gone'") && /event: error\\ndata:/.test(handleStreamBody ?? ''),
+	'源码检查：handleStream 含 job-gone SSE 文本（真实 SSE 帧需端到端）',
+)
+check(
+	handleStreamBody !== undefined && !/status: 'unknown'/.test(handleStreamBody),
+	'handleStream 里旧的 JSON {status:unknown} 提示已移除',
+)
+check((hostSource.split("jobGone: '").length - 1) === 2, 'jobGone 文案在 zh / en 两张表里各一份')
+check(/function writeSseResponseHead\(socket\)/.test(hostSource) && /Connection: close/.test(hostSource), '源码检查：SSE 头仍手写并声明 Connection: close')
+
+// F：replace 只针对当前 step 的 text 段
+check(
+	replaceSegmentBody !== undefined && /let replaced = false/.test(replaceSegmentBody) && /return replaced/.test(replaceSegmentBody) &&
+		/const replaced = replaceCurrentSegment\(job, 'text', final\)/.test(hostSource) && /if \(replaced === true\) emitJob\(job, 'replace'/.test(hostSource),
+	'源码检查：replaceCurrentSegment 返回 replaced，且只在 replaced===true 时才 emit replace（运行时效果需端到端）',
+)
+
+// G：parentAgentOptions 只从 requestHeader().config 取 reasoningEffort
+//    （DSH 0.3.0 的 parent.options 是默认模型选择器的实时 getter，不是当前会话选择；
+//      config 无 effort 时拿它兜底会塞回默认模型 effort，反而与主会话不一致/路由报错 —— 不要加回。）
+check(
+	/const effort = config\?\.reasoningEffort\n/.test(hostSource) && !/parent\?\.options\?\.reasoningEffort/.test(hostSource),
+	'源码检查：parentAgentOptions 只从 requestHeader().config 取 reasoningEffort（不读 parent.options）',
+)
+
 // ─────────────────────────────────────────── package.json 与依赖核验
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 check(pkg.name === 'dsh-side-branch', `package.json name 与导出名一致（${pkg.name}）`)
@@ -564,11 +731,19 @@ check(new RegExp(`name:\\s*'${pkg.name}'`).test(patchText), 'cordis.patch.yml �
 
 // `dsh.client.inject` 里的每个包名必须在 DSH 安装目录里真实存在。
 // 路径取自本机已安装的 dsh；找不到就跳过（脚本要能在纯仓库里跑）。
-const dshBase = process.env.DSH_INSTALL_DIR ?? (() => {
+const dshBase = (() => {
 	const candidates = [
+		process.env.DSH_INSTALL_DIR,
 		join(process.env.APPDATA ?? '', 'npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai'),
-	]
-	return candidates.find((p) => existsSync(p))
+	].filter((p) => typeof p === 'string' && p !== '')
+	for (const candidate of candidates) {
+		try {
+			if (existsSync(candidate) && Array.isArray(readdirSync(candidate))) return candidate
+		} catch {
+			// 路径在 asar 等虚拟文件系统里 / 不是真实目录 ⇒ 按找不到处理
+		}
+	}
+	return undefined
 })()
 if (dshBase === undefined) {
 	warn('找不到 DSH 安装目录 ⇒ 跳过 dsh.client.inject 的存在性核验（可用 DSH_INSTALL_DIR 指定）')
